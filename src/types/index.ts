@@ -45,6 +45,7 @@ export interface UserSettings {
   theme: ThemePreference;
   soundOn: boolean;
   masterVolume: number;
+  breakAnimationVol: number;  
   blockAlarmVol: number;
   pomodoroAlarmVol: number;
   breakAlarmVol: number;
@@ -58,6 +59,7 @@ export interface DailyLog {
   dayNumber: number;
   wakeTime: string;
   sleepTime: string;
+  morningEntryDone: boolean;
   timeMatchedWake: boolean;
   timeMatchedSleep: boolean;
   wakeTimeMismatchReason: string;
@@ -90,6 +92,7 @@ export interface ChatJournalEntry {
   timestamp: string;
   date: string;
   reportType: ReportType;
+  readAt?: string | null;
 }
 
 export interface AiUsage {
@@ -134,4 +137,29 @@ export interface AiProxyResponse {
 
 export interface GeminiProxyResponse {
   response: string;
+}
+
+export interface UserTimerState {
+  uid: string;
+  date: string;
+  // BLOCK POSITION — most critical fields
+  currentBlockId: string;
+  currentBlockIndex: number;
+  // TIMER STATE
+  elapsedSeconds: number;
+  totalBlockSeconds: number;
+  timerRunning: boolean;
+  blockStartTime: string | null; // ISO — when START pressed
+  // POMODORO STATE
+  pomodoroPhase: "study" | "break" | null;
+  pomodoroElapsedSeconds: number;
+  pomodoroRound: number;
+  // HYPER MODE
+  hyperModeActive: boolean;
+  hyperModeAddedSeconds: number;
+  // PROGRESS TRACKING
+  completedBlockIds: string[];
+  skippedBlockIds: string[];
+  // META
+  lastSavedAt: string; // ISO timestamp
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
+import { ChevronLeft } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, Suspense } from "react";
 
@@ -164,8 +165,34 @@ function MismatchContent() {
     }
   }
 
+  function updateAiBlockTime(index: number, field: "startTime" | "endTime", value: string) {
+    setAiBlocks((prev) => {
+      if (!prev) return prev;
+      const copy = [...prev];
+      copy[index] = { ...copy[index], [field]: value };
+      return copy;
+    });
+  }
+
   async function acceptAi() {
     if (!user || !aiBlocks) return;
+    
+    // Validate overlaps
+    let prevEnd = -1;
+    for (const b of aiBlocks) {
+      const start = timeToMinutes(b.startTime);
+      const end = timeToMinutes(b.endTime);
+      if (start >= end) {
+        setError(`Block "${b.title}" has invalid duration.`);
+        return;
+      }
+      if (start < prevEnd) {
+        setError(`Block "${b.title}" overlaps with the previous block.`);
+        return;
+      }
+      prevEnd = end;
+    }
+    
     const uid = user.uid;
     const todayKey = formatLocalDateKey(new Date());
     const existing = await fetchDailyLog(uid, todayKey);
@@ -188,9 +215,29 @@ function MismatchContent() {
     router.replace("/executor");
   }
 
+  async function handleBack() {
+  if (!user) {
+    router.back();
+    return;
+  }
+  const todayKey = formatLocalDateKey(new Date());
+  const daily = await fetchDailyLog(user.uid, todayKey);
+  // Replace: if (daily && daily.morningEntryDone)
+  if (daily && daily.wakeTime && daily.wakeTime !== "") {
+    router.push("/executor");
+  } else {
+    router.back();
+  }
+}
+
   return (
     <main id="main-content" className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-12">
       <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}>
+        {/* NEXORA-FIX: BUG-4 — Back navigation button */}
+        <button type="button" onClick={() => void handleBack()} className="mb-4 flex items-center gap-2 text-muted hover:text-txt transition-colors focus:outline-none">
+          <ChevronLeft size={20} />
+          <span className="font-rajdhani font-bold text-sm">Back</span>
+        </button>
         <p className="font-mono text-xs uppercase tracking-[0.35em] text-muted">Calibration</p>
         <h1 className="mt-2 text-4xl text-accent-orange">Schedule mismatch detected</h1>
         <p className="mt-3 text-sm text-muted">
@@ -237,12 +284,25 @@ function MismatchContent() {
         <section className="rounded-2xl border border-accent-cyan/40 bg-surface2/40 p-6">
           <h2 className="text-2xl text-accent-cyan">AI adjusted timeline</h2>
           <ul className="mt-4 space-y-3 text-sm text-muted">
-            {aiBlocks.map((block) => (
-              <li key={block.id} className="rounded-lg border border-surface2 bg-surface/60 px-3 py-2">
+            {/* NEXORA-FIX: U7 — Editable block list for AI optimized schedule */}
+            {aiBlocks.map((block, index) => (
+              <li key={block.id} className="flex items-center justify-between rounded-lg border border-surface2 bg-surface/60 px-3 py-2">
                 <p className="font-mono text-xs text-accent-orange">{block.title}</p>
-                <p className="font-mono text-sm text-accent-cyan">
-                  {block.startTime} → {block.endTime}
-                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="time"
+                    value={block.startTime}
+                    onChange={(e) => updateAiBlockTime(index, "startTime", e.target.value)}
+                    className="bg-transparent text-accent-cyan font-mono text-sm focus:outline-none"
+                  />
+                  <span className="text-muted">→</span>
+                  <input
+                    type="time"
+                    value={block.endTime}
+                    onChange={(e) => updateAiBlockTime(index, "endTime", e.target.value)}
+                    className="bg-transparent text-accent-cyan font-mono text-sm focus:outline-none"
+                  />
+                </div>
               </li>
             ))}
           </ul>

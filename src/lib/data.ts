@@ -27,6 +27,7 @@ import type {
 } from "@/types";
 import { getFirebaseDb } from "@/lib/firebase";
 import { nexoraDb } from "@/lib/db";
+import { enqueuePendingSync } from "@/lib/syncQueue";
 
 const USERS = "users";
 
@@ -197,6 +198,7 @@ export function defaultUserSettings(): UserSettings {
     masterVolume: 80,
     blockAlarmVol: 80,
     pomodoroAlarmVol: 80,
+    breakAnimationVol: 50,   
     breakAlarmVol: 70,
     notificationsOn: false,
   };
@@ -233,6 +235,11 @@ export async function saveUserProfile(uid: string, profile: UserProfile): Promis
     profile,
     updatedAt: new Date().toISOString(),
   });
+}
+
+// NEXORA-FIX: U8 — save deviceId to Firestore profile
+export async function saveUserProfileDeviceId(uid: string, deviceId: string): Promise<void> {
+  await setDoc(profileDoc(uid), { deviceId }, { merge: true });
 }
 
 export function subscribeUserProfile(
@@ -299,6 +306,7 @@ export async function fetchDailyLog(
   const log: DailyLog = {
     date: asString(data.date, dateKey),
     dayNumber: asNumber(data.dayNumber, 1),
+    morningEntryDone: asBoolean(data.morningEntryDone, false),
     wakeTime: asString(data.wakeTime, ""),
     sleepTime: asString(data.sleepTime, ""),
     timeMatchedWake: asBoolean(data.timeMatchedWake, false),
@@ -329,6 +337,10 @@ export async function saveDailyLog(
   const next: DailyLog = {
     date: asString(partial.date ?? prev.date, dateKey),
     dayNumber: asNumber(partial.dayNumber ?? prev.dayNumber, 1),
+    morningEntryDone: asBoolean(
+      partial.morningEntryDone ?? prev.morningEntryDone,
+      false
+    ),
     wakeTime: asString(partial.wakeTime ?? prev.wakeTime, ""),
     sleepTime: asString(partial.sleepTime ?? prev.sleepTime, ""),
     timeMatchedWake: asBoolean(
@@ -410,8 +422,37 @@ export async function saveBlockLog(
     missedReason: asString(partial.missedReason ?? prev.missedReason, ""),
   };
   const online = typeof navigator === "undefined" ? true : navigator.onLine;
+  const pendingPayload = {
+    blockId: next.blockId,
+    date: next.date,
+    completed: next.completed,
+    skipped: next.skipped,
+    skipReason: next.skipReason,
+    startedAt: next.startedAt,
+    finishedAt: next.finishedAt,
+    hyperModeUsed: next.hyperModeUsed,
+    pomodoroRounds: next.pomodoroRounds,
+    missedReason: next.missedReason,
+  };
   if (online) {
-    await setDoc(ref, next, { merge: true });
+    try {
+      // NEXORA-FIX: U1 — enqueue pending sync on Firestore write failure
+      await setDoc(ref, next, { merge: true });
+    } catch {
+      await enqueuePendingSync({
+        id: `${uid}__${dateKey}__${blockId}`,
+        collectionPath: `users/${uid}/block_logs`,
+        docId: `${dateKey}__${blockId}`,
+        payload: pendingPayload,
+      });
+    }
+  } else {
+    await enqueuePendingSync({
+      id: `${uid}__${dateKey}__${blockId}`,
+      collectionPath: `users/${uid}/block_logs`,
+      docId: `${dateKey}__${blockId}`,
+      payload: pendingPayload,
+    });
   }
   await nexoraDb.blockLogs.put({
     id: `${uid}__${dateKey}__${blockId}`,
@@ -449,6 +490,71 @@ export async function listBlockLogsBetween(
   });
 }
 
+export async function listBlockLogsForDate(
+  uid: string,
+  dateKey: string
+): Promise<BlockLog[]> {
+  const q = query(
+    collection(db(), USERS, uid, "block_logs"),
+    where("date", "==", dateKey)
+  );
+  const snaps = await getDocs(q);
+  return snaps.docs.map((docSnap) => {
+    const data = docSnap.data();
+    return {
+      blockId: asString(data.blockId, ""),
+      date: asString(data.date, ""),
+      completed: asBoolean(data.completed, false),
+      skipped: asBoolean(data.skipped, false),
+      skipReason: asString(data.skipReason, ""),
+      startedAt: asString(data.startedAt, ""),
+      finishedAt: asString(data.finishedAt, ""),
+      hyperModeUsed: asBoolean(data.hyperModeUsed, false),
+      pomodoroRounds: asNumber(data.pomodoroRounds, 0),
+      missedReason: asString(data.missedReason, ""),
+    };
+  });
+}
+
+export interface MergedDayBlock {
+  block: Block;
+  log: BlockLog;
+}
+
+export async function fetchMergedDayBlocks(
+  uid: string,
+  dateKey: string
+): Promise<MergedDayBlock[]> {
+  const cfg = await fetchBlocksConfig(uid);
+  if (!cfg) return [];
+  const date = parseLocalDateKey(dateKey);
+  const iso = date.getDay();
+  const mapJs = iso === 0 ? 7 : (iso as 1 | 2 | 3 | 4 | 5 | 6 | 7);
+  const source =
+    cfg.mode === "same"
+      ? cfg.items
+      : cfg.items.filter((item) => item.dayOfWeek === mapJs);
+  const ordered = source.slice().sort((a, b) => a.order - b.order);
+  const logs = await listBlockLogsForDate(uid, dateKey);
+  const logMap = new Map(logs.map((log) => [log.blockId, log]));
+  return ordered.map((block) => ({
+    block,
+    log:
+      logMap.get(block.id) ?? {
+        blockId: block.id,
+        date: dateKey,
+        completed: false,
+        skipped: false,
+        skipReason: "",
+        startedAt: "",
+        finishedAt: "",
+        hyperModeUsed: false,
+        pomodoroRounds: 0,
+        missedReason: "",
+      },
+  }));
+}
+
 export function isPendingMissed(log: BlockLog): boolean {
   return !log.completed && log.missedReason.trim() === "";
 }
@@ -466,6 +572,52 @@ export async function hasPendingHistoryIssues(
   return rows.some(isPendingMissed);
 }
 
+// NEXORA-FIX: U3 — fetch report journal entries for missed report detection
+export async function listReportJournalEntries(
+  uid: string
+): Promise<ChatJournalEntry[]> {
+    const q = query(
+      chatCollection(uid),
+      where("reportType", "in", ["weekly", "monthly"]),
+      orderBy("date", "asc")
+    );
+    const snaps = await getDocs(q);
+    return snaps.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        role: data.role === "assistant" ? "assistant" : "user",
+        content: asString(data.content, ""),
+        timestamp: asString(data.timestamp, new Date().toISOString()),
+        date: asString(data.date, ""),
+        reportType:
+          data.reportType === "weekly" || data.reportType === "monthly"
+            ? data.reportType
+            : null,
+      };
+    });
+  }
+
+// NEXORA-FIX: U3 — fetch daily logs for range for report generation
+export async function fetchDailyLogsForRange(
+  uid: string,
+    fromKey: string,
+    toKey: string
+  ): Promise<DailyLog[]> {
+    const logs: DailyLog[] = [];
+      const current = parseLocalDateKey(fromKey);
+    const end = parseLocalDateKey(toKey);
+    while (current <= end) {
+      const key = formatLocalDateKey(current);
+      const log = await fetchDailyLog(uid, key);
+      if (log) {
+        logs.push(log);
+      }
+      current.setDate(current.getDate() + 1);
+    }
+    return logs;
+  }
+
 export async function fetchUserSettings(uid: string): Promise<UserSettings> {
   const snap = await getDoc(settingsDoc(uid));
   if (!snap.exists()) return defaultUserSettings();
@@ -479,6 +631,7 @@ export async function fetchUserSettings(uid: string): Promise<UserSettings> {
     masterVolume: asNumber(data.masterVolume, 80),
     blockAlarmVol: asNumber(data.blockAlarmVol, 80),
     pomodoroAlarmVol: asNumber(data.pomodoroAlarmVol, 80),
+    breakAnimationVol: asNumber(data.breakAnimationVol, 50),
     breakAlarmVol: asNumber(data.breakAlarmVol, 70),
     notificationsOn: asBoolean(data.notificationsOn, false),
   };
@@ -500,7 +653,24 @@ export async function appendChatJournal(
   };
   const online = typeof navigator === "undefined" ? true : navigator.onLine;
   if (online) {
-    await setDoc(ref, payload);
+    try {
+      // NEXORA-FIX: U1/U3 — enqueue pending sync on chat journal write failure
+      await setDoc(ref, payload);
+    } catch {
+      await enqueuePendingSync({
+        id: ref.id,
+        collectionPath: `users/${uid}/chat_journal`,
+        docId: ref.id,
+        payload,
+      });
+    }
+  } else {
+    await enqueuePendingSync({
+      id: ref.id,
+      collectionPath: `users/${uid}/chat_journal`,
+      docId: ref.id,
+      payload,
+    });
   }
   await nexoraDb.chatJournal.put({
     id: `${uid}__${ref.id}`,
@@ -531,8 +701,54 @@ export async function listRecentChatJournal(
         data.reportType === "yearly"
           ? data.reportType
           : null,
+      readAt: typeof data.readAt === "string" ? data.readAt : null,
     };
   });
+}
+
+// NEXORA-FIX: U6 — subscribe to unread chat entries where readAt == null
+export function subscribeUnreadChat(
+  uid: string,
+  onChange: (payload: { count: number; hasReport: boolean }) => void
+): Unsubscribe {
+  const q = query(chatCollection(uid), where("readAt", "==", null));
+  return onSnapshot(q, (snap) => {
+    const count = snap.size;
+    let hasReport = false;
+    for (const d of snap.docs) {
+      const data = d.data();
+      if (data.reportType === "weekly" || data.reportType === "monthly" || data.reportType === "yearly") {
+        hasReport = true;
+        break;
+      }
+    }
+    onChange({ count, hasReport });
+  });
+}
+
+// NEXORA-FIX: U6 — mark a set of chat messages as read (batch)
+export async function markMessagesRead(uid: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const batch = writeBatch(db());
+  ids.forEach((id) => {
+    const messageRef = doc(db(), USERS, uid, "chat_journal", id);
+    batch.set(messageRef, { readAt: new Date().toISOString() }, { merge: true });
+  });
+  await batch.commit();
+}
+
+// NEXORA-FIX: U4 — batch save missed reasons to block_logs
+export async function batchSaveMissedReasons(
+  uid: string,
+  updates: Array<{ dateKey: string; blockId: string; missedReason: string }>
+): Promise<void> {
+  if (!updates.length) return;
+  const batch = writeBatch(db());
+  for (const u of updates) {
+    const ref = doc(db(), USERS, uid, "block_logs", `${u.dateKey}__${u.blockId}`);
+    batch.set(ref, { missedReason: u.missedReason }, { merge: true });
+  }
+  await batch.commit();
 }
 
 export async function clearChatJournal(uid: string): Promise<void> {

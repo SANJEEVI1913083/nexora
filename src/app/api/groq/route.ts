@@ -40,7 +40,11 @@ async function verifyBearerUid(
   expectedUid: string
 ): Promise<{ ok: true; uid: string } | { ok: false; status: number; message: string }> {
   if (!isFirebaseAdminConfigured()) {
-    return { ok: false, status: 503, message: "Server Firebase Admin is not configured." };
+    return {
+      ok: false,
+      status: 503,
+      message: "AI service is temporarily unavailable. Please try again in a moment.",
+    };
   }
   if (!authorization || !authorization.startsWith("Bearer ")) {
     return { ok: false, status: 401, message: "Missing Authorization bearer token." };
@@ -123,7 +127,7 @@ async function callGroqApi(
 ): Promise<{ text: string; status: number }> {
   const key = process.env.GROQ_API_KEY;
   if (!key) {
-    return { text: "", status: 500 };
+    return { text: "", status: 503 };
   }
   const payload = {
     model: GROQ_MODEL,
@@ -171,6 +175,20 @@ async function callGeminiApi(systemPrompt: string, messages: GroqProxyMessage[])
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
+  if (!isFirebaseAdminConfigured()) {
+    return NextResponse.json(
+      { error: "AI service is temporarily unavailable. Please try again in a moment." },
+      { status: 503 }
+    );
+  }
+
+  if (!process.env.GROQ_API_KEY && !process.env.GEMINI_API_KEY) {
+    return NextResponse.json(
+      { error: "AI is not configured. Please contact the app owner." },
+      { status: 503 }
+    );
+  }
+
   let body: GroqRequestBody;
   try {
     body = (await request.json()) as GroqRequestBody;
@@ -212,9 +230,11 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     const geminiText = await callGeminiApi(body.systemPrompt, body.messages);
     return NextResponse.json({ response: geminiText, model: "gemini" as const });
-  } catch (err) {
+  } catch {
     await releaseAiSlot(auth.uid);
-    const message = err instanceof Error ? err.message : "AI request failed.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return NextResponse.json(
+      { error: "AI service is temporarily unavailable. Please try again in a moment." },
+      { status: 502 }
+    );
   }
 }

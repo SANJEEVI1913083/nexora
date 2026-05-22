@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Block } from "@/types";
 import { ActualTimerCard } from "@/components/executor/ActualTimerCard";
@@ -17,26 +17,78 @@ import {
   fetchDailyLog,
   fetchUserProfile,
   formatLocalDateKey,
+  listBlockLogsForDate,
   saveBlockLog,
 } from "@/lib/data";
+import {
+  clearTimerState,
+  loadTimerState,
+  saveTimerState,
+  type TimerSaveState,
+} from "@/lib/timerStorage";
 
 export default function ExecutorPage() {
   const router = useRouter();
   const { user } = useAuth();
+
+  // Synchronous — runs once before
+  // first render. Safe because
+  // localStorage is always available
+  // on client. The "use client"
+  // directive guarantees this.
+  const _initSaved = (() => {
+    if (typeof window === "undefined")
+      return null;
+    const uid = window.localStorage.getItem("nexora_uid");
+    if (!uid) return null;
+    return loadTimerState(uid, formatLocalDateKey(new Date()));
+  })();
+
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [wakeTime, setWakeTime] = useState("06:00");
-  const [index, setIndex] = useState(0);
-  const [userSeconds, setUserSeconds] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [paused, setPaused] = useState(false);
+  const [index, setIndex] = useState<number>(_initSaved?.currentBlockIndex ?? 0);
+  const [userSeconds, setUserSeconds] = useState<number>(_initSaved?.elapsedSeconds ?? 0);
+  const [running, setRunning] = useState<boolean>(false);
+  const [paused, setPaused] = useState<boolean>(_initSaved !== null);
   const [hyper, setHyper] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
   const [skipOpen, setSkipOpen] = useState(false);
   const [timeUpOpen, setTimeUpOpen] = useState(false);
   const [skipReason, setSkipReason] = useState("");
   const [skipBusy, setSkipBusy] = useState(false);
+  const [completedBlockIds, setCompletedBlockIds] = useState<string[]>([]);
+  const [blocksReady, setBlocksReady] = useState(false);
+  const skipTimerResetRef = useRef(_initSaved !== null);
 
   const todayKey = useMemo(() => formatLocalDateKey(new Date()), []);
+
+  const buildPersistedState = useCallback((): TimerSaveState | null => {
+    if (!user || !blocks.length) return null;
+    const current = blocks[index];
+    if (!current) return null;
+    return {
+      currentBlockIndex: index,
+      currentBlockId: current.id,
+      currentBlockName: current.name,
+      elapsedSeconds: userSeconds,
+      totalBlockSeconds: blockDurationMinutes(current) * 60,
+      timerRunning: running && !paused,
+      blockStartTimestamp: running && !paused ? Date.now() - userSeconds * 1000 : null,
+      pomodoroPhase: null,
+      pomodoroElapsedSeconds: 0,
+      pomodoroRound: 1,
+      hyperModeActive: hyper,
+      hyperModeAddedSeconds: 0,
+      completedBlockIds,
+      skippedBlockIds: [],
+      savedAt: Date.now(),
+    };
+  }, [blocks, completedBlockIds, hyper, index, paused, running, user, userSeconds]);
+
+  const persistNow = useCallback(() => {
+    const snapshot = buildPersistedState();
+    if (snapshot) saveTimerState(user?.uid ?? "", todayKey, snapshot);
+  }, [buildPersistedState, todayKey, user?.uid]);
 
   useEffect(() => {
     if (!running || paused) return;
@@ -76,6 +128,16 @@ export default function ExecutorPage() {
             : cfg.items.filter((item) => item.dayOfWeek === mapJs);
       const ordered = source.slice().sort((a, b) => a.order - b.order);
       setBlocks(ordered);
+      const logs = await listBlockLogsForDate(uid, todayKey);
+      const firestoreCompleted = logs.filter((row) => row.completed).map((row) => row.blockId);
+      const saved = loadTimerState(uid, todayKey);
+      if (saved && ordered.length) {
+        const mergedCompleted = Array.from(new Set([...saved.completedBlockIds, ...firestoreCompleted]));
+        setCompletedBlockIds(mergedCompleted);
+      } else {
+        setCompletedBlockIds(firestoreCompleted);
+      }
+      setBlocksReady(true);
     }
     void load();
     return () => {
@@ -86,22 +148,36 @@ export default function ExecutorPage() {
   const current = blocks[index];
 
   useEffect(() => {
-    if (!current) return;
+    if (!current || !blocksReady) return;
+    if (skipTimerResetRef.current) {
+      skipTimerResetRef.current = false;
+      return;
+    }
     setUserSeconds(blockDurationMinutes(current) * 60);
     setRunning(false);
     setPaused(false);
-  }, [current]);
+  }, [blocksReady, current]);
+
+  useEffect(() => {
+    if (!user || !running || paused) return;
+    const id = window.setInterval(() => {
+      persistNow();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [paused, persistNow, running, user]);
 
   const advance = useCallback(() => {
     setIndex((prev) => {
       const next = prev + 1;
       if (next >= blocks.length) {
+        clearTimerState(user?.uid ?? "", todayKey);
         router.replace("/congratulations");
         return prev;
       }
+      persistNow();
       return next;
     });
-  }, [blocks.length, router]);
+  }, [blocks.length, persistNow, router, todayKey, user?.uid]);
 
   async function markComplete() {
     if (!user || !current) return;
@@ -117,7 +193,9 @@ export default function ExecutorPage() {
       pomodoroRounds: 0,
       missedReason: "",
     });
+    setCompletedBlockIds((prev) => Array.from(new Set([...prev, current.id])));
     setHyper(false);
+    persistNow();
     advance();
   }
 
@@ -139,6 +217,7 @@ export default function ExecutorPage() {
     setSkipReason("");
     setSkipOpen(false);
     setSkipBusy(false);
+    persistNow();
     advance();
   }
 
@@ -172,6 +251,11 @@ export default function ExecutorPage() {
           running={running}
           paused={paused}
           hyper={hyper}
+          uid={user?.uid ?? ""}
+          date={todayKey}
+          completedBlockIds={completedBlockIds}
+          totalBlockSeconds={current ? blockDurationMinutes(current) * 60 : 0}
+          currentBlockIndex={index}
           onStart={() => {
             setPaused(false);
             setRunning(true);
@@ -186,6 +270,15 @@ export default function ExecutorPage() {
           }}
           onFinish={() => setFinishOpen(true)}
           onSkip={() => setSkipOpen(true)}
+          onStartFresh={() => {
+            const firstBlock = blocks[0];
+            setIndex(0);
+            setUserSeconds(
+              firstBlock ? blockDurationMinutes(firstBlock) * 60 : 0
+            );
+            setRunning(false);
+            setPaused(false);
+          }}
         />
       </div>
 

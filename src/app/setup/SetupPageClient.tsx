@@ -70,6 +70,7 @@ export default function SetupPageClient() {
   const router = useRouter();
   const params = useSearchParams();
   const editMode = params.get("mode") === "edit";
+  const returnTo = params.get("returnTo") ?? "/";
   const { user, loading } = useAuth();
   const [step, setStep] = useState(1);
   const [hydrated, setHydrated] = useState(false);
@@ -353,7 +354,12 @@ export default function SetupPageClient() {
           );
     await saveUserProfile(user.uid, profile);
     await saveBlocksConfig(user.uid, { mode, items });
-    router.replace("/morning");
+    // NEXORA-FIX: BUG-3 — edit mode returns directly without morning/mismatch flow
+    if (editMode) {
+      router.replace(returnTo);
+    } else {
+      router.replace("/morning");
+    }
   }
 
   if (loading || !user) {
@@ -653,7 +659,7 @@ export default function SetupPageClient() {
               Continue
             </Button>
           ) : (
-            <Button type="submit">Save and enter NEXORA</Button>
+            <Button type="submit">{editMode ? "Save & return" : "Save and enter NEXORA"}</Button>
           )}
         </div>
       </form>

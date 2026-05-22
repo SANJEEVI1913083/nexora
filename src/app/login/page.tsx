@@ -3,9 +3,11 @@
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { FirebaseError } from "firebase/app";
 import { FormEvent, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
+import { getAuthErrorMessage } from "@/lib/authErrors";
 import { Input } from "@/components/ui/Input";
 import { persistProfileDevice, useAuth } from "@/context/AuthContext";
 import {
@@ -22,6 +24,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [messageIsError, setMessageIsError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [routing, setRouting] = useState(false);
 
@@ -60,13 +63,23 @@ export default function LoginPage() {
     };
   }, [loading, router, user]);
 
+  function setAuthError(error: unknown): void {
+    if (error instanceof FirebaseError) {
+      setMessage(getAuthErrorMessage(error.code));
+    } else {
+      setMessage("Something went wrong. Please try again.");
+    }
+    setMessageIsError(true);
+  }
+
   async function handleGoogle() {
     setBusy(true);
     setMessage(null);
+    setMessageIsError(false);
     try {
       await signInWithGoogle();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Google sign-in failed.");
+      setAuthError(error);
     } finally {
       setBusy(false);
     }
@@ -76,6 +89,7 @@ export default function LoginPage() {
     event.preventDefault();
     setBusy(true);
     setMessage(null);
+    setMessageIsError(false);
     try {
       if (mode === "signup") {
         await signUpWithEmail(email, password);
@@ -84,9 +98,10 @@ export default function LoginPage() {
       } else {
         await sendPasswordReset(email);
         setMessage("Password reset email sent.");
+        setMessageIsError(false);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Authentication failed.");
+      setAuthError(error);
     } finally {
       setBusy(false);
     }
@@ -155,7 +170,30 @@ export default function LoginPage() {
               required
             />
           ) : null}
-          {message ? <p className="text-sm text-accent-yellow">{message}</p> : null}
+          {message ? (
+            <motion.div
+              role="alert"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              className={[
+                "flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-sm",
+                messageIsError ? "bg-accent-red text-bg" : "bg-accent-green/20 text-accent-green",
+              ].join(" ")}
+            >
+              <span>{message}</span>
+              <button
+                type="button"
+                className="shrink-0 font-semibold underline-offset-2 hover:underline"
+                onClick={() => {
+                  setMessage(null);
+                  setMessageIsError(false);
+                }}
+                aria-label="Dismiss message"
+              >
+                Dismiss
+              </button>
+            </motion.div>
+          ) : null}
           <Button type="submit" className="w-full" loading={busy}>
             {mode === "signup"
               ? "Create secure account"

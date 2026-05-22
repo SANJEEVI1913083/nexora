@@ -13,7 +13,7 @@ import { SettingsModal } from "@/components/layout/SettingsModal";
 export function PersistentNav() {
   const pathname = usePathname();
   const { user, profile } = useAuth();
-  const { unreadAiReports } = useApp();
+  const { unreadAiReports, unreadHasReport } = useApp();
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const displayName = useMemo(() => {
@@ -65,12 +65,15 @@ export function PersistentNav() {
             <Brain className="h-5 w-5" aria-hidden />
           </Link>
           <AnimatePresence>
-            {showChatBadge ? (
+              {showChatBadge ? (
               <motion.span
                 initial={{ scale: 0.6, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 exit={{ scale: 0.6, opacity: 0 }}
-                className="absolute -right-1 -top-1 flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-accent-orange px-1 text-[10px] font-bold text-bg shadow-glow"
+                className={[
+                  "absolute -right-1 -top-1 flex h-5 min-w-[1.25rem] items-center justify-center rounded-full px-1 text-[10px] font-bold text-bg shadow-glow",
+                  unreadHasReport ? "bg-[#FF6B00]" : "bg-accent-orange",
+                ].join(" ")}
               >
                 {unreadAiReports > 9 ? "9+" : unreadAiReports}
               </motion.span>

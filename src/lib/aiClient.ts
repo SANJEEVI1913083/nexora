@@ -30,8 +30,16 @@ export async function callGroqProxy(
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `Groq proxy failed (${res.status})`);
+    let message = "AI service is temporarily unavailable. Please try again in a moment.";
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (payload.error) {
+        message = payload.error;
+      }
+    } catch {
+      // use default message
+    }
+    throw new Error(message);
   }
   return (await res.json()) as AiProxyResponse;
 }

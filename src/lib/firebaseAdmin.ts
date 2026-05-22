@@ -1,49 +1,82 @@
-import admin from "firebase-admin";
+// NEXORA-FIX: BUG-5 — Firebase Admin SDK initialization with env vars
+import { initializeApp, getApps, cert, type App } from "firebase-admin/app";
+import { getFirestore } from "firebase-admin/firestore";
+import { getAuth } from "firebase-admin/auth";
 
-let initialized = false;
+let adminApp: App | null = null;
 
-function tryInitFromEnv(): boolean {
-  if (initialized) {
-    return true;
-  }
-  if (admin.apps.length > 0) {
-    initialized = true;
-    return true;
-  }
+function tryInitFromServiceAccountJson(): boolean {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  if (!raw || raw.trim() === "") {
-    return false;
-  }
+  if (!raw?.trim()) return false;
   try {
     const parsed = JSON.parse(raw) as Record<string, string | undefined>;
-    admin.initializeApp({
-      credential: admin.credential.cert({
+    initializeApp({
+      credential: cert({
         projectId: parsed.project_id,
         clientEmail: parsed.client_email,
         privateKey: parsed.private_key?.replace(/\\n/g, "\n"),
       }),
     });
-    initialized = true;
     return true;
   } catch {
     return false;
   }
 }
 
+function getAdminApp(): App {
+  if (adminApp) return adminApp;
+  if (getApps().length > 0) {
+    adminApp = getApps()[0]!;
+    return adminApp;
+  }
+
+  if (tryInitFromServiceAccountJson()) {
+    adminApp = getApps()[0]!;
+    return adminApp;
+  }
+
+  const serviceAccount = {
+    projectId: process.env.FIREBASE_ADMIN_PROJECT_ID,
+    clientEmail: process.env.FIREBASE_ADMIN_CLIENT_EMAIL,
+    privateKey: process.env.FIREBASE_ADMIN_PRIVATE_KEY?.replace(/\\n/g, "\n"),
+  };
+
+  if (!serviceAccount.projectId || !serviceAccount.clientEmail || !serviceAccount.privateKey) {
+    throw new Error(
+      "Firebase Admin SDK is not configured. " +
+        "Please set FIREBASE_ADMIN_PROJECT_ID, FIREBASE_ADMIN_CLIENT_EMAIL, " +
+        "and FIREBASE_ADMIN_PRIVATE_KEY in your environment variables (.env.local for dev, Vercel env for production). " +
+        "Alternatively, set FIREBASE_SERVICE_ACCOUNT_JSON to the full service account JSON."
+    );
+  }
+
+  adminApp = initializeApp({ credential: cert(serviceAccount) });
+  return adminApp;
+}
+
 export function isFirebaseAdminConfigured(): boolean {
-  return tryInitFromEnv();
+  try {
+    getAdminApp();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function getFirebaseAdminDb(): admin.firestore.Firestore {
-  if (!tryInitFromEnv()) {
-    throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON is not set or invalid.");
-  }
-  return admin.firestore();
+export function getAdminFirestore() {
+  return getFirestore(getAdminApp());
 }
 
-export function getFirebaseAdminAuth(): admin.auth.Auth {
-  if (!tryInitFromEnv()) {
-    throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON is not set or invalid.");
-  }
-  return admin.auth();
+export function getAdminAuth() {
+  return getAuth(getAdminApp());
+}
+
+/** @deprecated Use getAdminFirestore */
+export function getFirebaseAdminDb() {
+  return getAdminFirestore();
+}
+
+/** @deprecated Use getAdminAuth */
+export function getFirebaseAdminAuth() {
+  return getAdminAuth();
 }

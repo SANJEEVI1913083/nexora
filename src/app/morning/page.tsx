@@ -137,6 +137,7 @@ export default function MorningPage() {
     await saveDailyLog(user.uid, todayKey, {
       timeMatchedWake: wakeOk,
       timeMatchedSleep: sleepOk,
+      morningEntryDone: true,
     });
     await saveDailyLog(user.uid, yesterdayKey, {
       timeMatchedSleep: sleepOk,

@@ -1,19 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 
 import { ChatBubble } from "@/components/chat/ChatBubble";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { Button } from "@/components/ui/Button";
+import { ArrowLeft } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useApp } from "@/context/AppContext";
 import { callGroqProxy } from "@/lib/aiClient";
 import type { ChatJournalEntry } from "@/types";
-import { appendChatJournal, clearChatJournal, listRecentChatJournal } from "@/lib/data";
+import { appendChatJournal, clearChatJournal, listRecentChatJournal, markMessagesRead } from "@/lib/data";
 
 export default function ChatPage() {
   const { user } = useAuth();
   const { refreshAppState } = useApp();
+  const router = useRouter();
   const [messages, setMessages] = useState<ChatJournalEntry[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,6 +57,17 @@ export default function ChatPage() {
     if (!activeDate) return messages;
     return messages.filter((row) => (row.date || row.timestamp.split("T")[0]) === activeDate);
   }, [activeDate, messages]);
+
+  useEffect(() => {
+    if (!user) return;
+    // NEXORA-FIX: U6 — mark visible messages as read when they become visible
+    const unreadIds = visibleMessages.filter((m) => !m.readAt).map((m) => m.id);
+    if (unreadIds.length) {
+      void markMessagesRead(user.uid, unreadIds).then(() => {
+        void refreshAppState();
+      });
+    }
+  }, [visibleMessages, user, refreshAppState]);
 
   async function handleSend() {
     if (!user || !input.trim()) return;
@@ -116,6 +130,14 @@ export default function ChatPage() {
   return (
     <main id="main-content" className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 py-10">
       <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            className="inline-flex w-fit items-center gap-2 text-sm text-muted transition hover:text-accent-orange"
+            onClick={() => router.back()}
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden />
+            Back
+          </button>
         <div>
           <p className="font-mono text-xs uppercase tracking-[0.35em] text-muted">Coach</p>
           <h1 className="text-4xl text-accent-orange">NEXORA chat</h1>

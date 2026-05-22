@@ -11,12 +11,14 @@ import {
 } from "react";
 
 import type { UserSettings } from "@/types";
-import { countUnreadReports, defaultUserSettings, fetchUserSettings } from "@/lib/data";
+import { defaultUserSettings, fetchUserSettings, subscribeUnreadChat } from "@/lib/data";
 import { useAuth } from "@/context/AuthContext";
+import { flushPendingSync } from "@/lib/syncQueue";
 
 interface AppContextValue {
   settings: UserSettings;
   unreadAiReports: number;
+  unreadHasReport: boolean;
   refreshAppState: () => Promise<void>;
 }
 
@@ -26,18 +28,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const [settings, setSettings] = useState<UserSettings>(defaultUserSettings());
   const [unreadAiReports, setUnreadAiReports] = useState(0);
+  const [unreadHasReport, setUnreadHasReport] = useState(false);
 
   const refreshAppState = useCallback(async () => {
     if (!user) {
       setSettings(defaultUserSettings());
       setUnreadAiReports(0);
+      setUnreadHasReport(false);
       return;
     }
     const remote = await fetchUserSettings(user.uid);
     setSettings(remote);
-    const unread = await countUnreadReports(user.uid);
-    setUnreadAiReports(unread);
   }, [user]);
+
+  // NEXORA-FIX: U6 — subscribe to unread chat count in real-time
+  useEffect(() => {
+    if (!user) {
+      setUnreadAiReports(0);
+      setUnreadHasReport(false);
+      return;
+    }
+    const unsub = subscribeUnreadChat(user.uid, ({ count, hasReport }) => {
+      setUnreadAiReports(count);
+      setUnreadHasReport(hasReport);
+    });
+    return () => unsub();
+  }, [user]);
+
+  // NEXORA-FIX: U1 — flush pending sync on app startup and window online event
+  useEffect(() => {
+    void flushPendingSync();
+
+    const handleOnline = (): void => {
+      void flushPendingSync();
+    };
+
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+    };
+  }, []);
 
   useEffect(() => {
     void refreshAppState();
@@ -47,9 +77,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       settings,
       unreadAiReports,
+      unreadHasReport,
       refreshAppState,
     }),
-    [settings, unreadAiReports, refreshAppState]
+    [settings, unreadAiReports, unreadHasReport, refreshAppState]
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
